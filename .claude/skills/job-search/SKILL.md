@@ -7,6 +7,11 @@ description: Find and rank software engineering jobs against the user's resume a
 
 Finds and ranks postings against the user's resume and the criteria they set in their config (what they want, what they won't do, which missions or industries interest them). The boards come from the user's config; then a keyword scoring pass and a Haiku review of the shortlist.
 
+## Where to run it
+Browser boards (Climatebase, `boards.browser`) need a browser: Claude in Chrome (`mcp__claude-in-chrome__*`) or the built-in browser (`mcp__Claude_Browser__*`). Run the skill from the Claude desktop app, where it works. In the VS Code extension the browser tools have not been available. Browser tools load when a session starts, so connecting Chrome partway through a session does not add them.
+1. Before confirming the config, if any enabled board is a browser board, check that browser tools exist (load them with ToolSearch). Do this before asking whether to re-collect.
+2. If there are none, say so up front and name the host: `echo $CLAUDE_CODE_ENTRYPOINT` prints it (`claude-vscode` means the VS Code extension). Offer two choices: switch to the desktop app and run the skill again, or score now with the existing browser-board files, noting their age and that postings with no date are flagged `posted date unknown`.
+
 ## The tool
 `jobscan` is the user's small Go program in this repo (files: `main.go`, `config.go`, `boards.go`, `review.go`, one package per built-in board under `boards/<name>` (shared types in `boards/`), their `_test.go` files, `go.mod`, `go.sum`; one dependency, gopkg.in/yaml.v3; Go 1.21+). It has five commands:
 - `jobscan boards [-files]` lists the configured boards: on/off, how each is collected, its postings file and whether that file exists. `-files` prints only the enabled boards' existing files.
