@@ -132,14 +132,18 @@ func runReviewBatch(args []string) error {
 	top := fs.Int("top", 30, "how many of the keyword-ranked postings to include")
 	maxDesc := fs.Int("max-desc", 6000, "truncate descriptions to this many characters (0 = no limit)")
 	out := fs.String("out", "reviews/batch.json", "batch file to write")
+	maxAge := fs.Int("max-age-days", -1, "drop postings older than this many days (0 = no limit); default max_age_days from the config")
 	fs.Parse(args)
 	c, cfgUsed, err := resolveConfig(*cfgPath)
 	if err != nil {
 		return err
 	}
+	if *maxAge >= 0 {
+		c.MaxAgeDays = *maxAge
+	}
 	files, err := postingArgs(fs, c)
 	if err != nil {
-		return fmt.Errorf("%w\nusage: jobscan review-batch [-config f] [-top 30] [-max-desc 6000] [-out reviews/batch.json] [postings.json ...]", err)
+		return fmt.Errorf("%w\nusage: jobscan review-batch [-config f] [-top 30] [-max-age-days n] [-max-desc 6000] [-out reviews/batch.json] [postings.json ...]", err)
 	}
 	crit := filepath.Join(filepath.Dir(*out), "criteria.md")
 	if err := writeCriteria(crit, cfgUsed, c); err != nil {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"jobscan/boards"
 )
@@ -46,7 +47,7 @@ func TestFetchRRPaginatesAndMaps(t *testing.T) {
 	t.Setenv("RR_BASE_URL", srv.URL)
 	t.Setenv("RR_API_KEY", "test-key")
 	out := filepath.Join(t.TempDir(), "rr.json")
-	if err := Run([]string{"-sizes", "201,500", "-out", out}, Default()); err != nil {
+	if err := Run([]string{"-sizes", "201,500", "-out", out}, Default(), 0); err != nil {
 		t.Fatal(err)
 	}
 	var jobs []boards.Job
@@ -78,12 +79,12 @@ func TestFetchRRHandles429AndMissingKey(t *testing.T) {
 	t.Setenv("RR_BASE_URL", srv.URL)
 	t.Setenv("RR_API_KEY", "")
 	noEnv := filepath.Join(t.TempDir(), "absent.env") // never read the real ./.env in tests
-	if err := Run([]string{"-env-file", noEnv, "-out", filepath.Join(t.TempDir(), "x.json")}, Default()); err == nil {
+	if err := Run([]string{"-env-file", noEnv, "-out", filepath.Join(t.TempDir(), "x.json")}, Default(), 0); err == nil {
 		t.Error("expected missing-key error")
 	}
 	t.Setenv("RR_API_KEY", "k")
 	out := filepath.Join(t.TempDir(), "y.json")
-	if err := Run([]string{"-env-file", noEnv, "-out", out}, Default()); err != nil {
+	if err := Run([]string{"-env-file", noEnv, "-out", out}, Default(), 0); err != nil {
 		t.Fatalf("429 should end gracefully, got %v", err)
 	}
 	if _, err := os.Stat(out); err != nil {
@@ -161,5 +162,80 @@ func TestFlexIDAcceptsNumberAndString(t *testing.T) {
 	}
 	if j.ID != "abc" || j.Company.ID != "def" {
 		t.Fatalf("got %q %q", j.ID, j.Company.ID)
+	}
+}
+
+func TestPostedDateFormats(t *testing.T) {
+	cases := map[string]string{
+		`{"id":1,"created_at":"2026-11-20T14:03:00.000Z"}`:   "2026-11-20",
+		`{"id":1,"createdAt":"2026-11-20 14:03:00.123+00"}`:  "2026-11-20",
+		`{"id":1,"dateAdded":"2026-11-20"}`:                  "2026-11-20",
+		`{"id":1,"created_at":1795132800}`:                   "2026-11-20",
+		`{"id":1,"created_at":1795132800000}`:                "2026-11-20",
+		`{"id":1,"created_at":null,"postedAt":"2026-11-19"}`: "2026-11-19",
+		`{"id":1,"created_at":"yesterday"}`:                  "",
+		`{"id":1}`:                                           "",
+	}
+	for in, want := range cases {
+		var j rrJob
+		if err := json.Unmarshal([]byte(in), &j); err != nil {
+			t.Fatal(err)
+		}
+		if got := toJob(j, "").Posted; got != want {
+			t.Errorf("%s: posted %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Pages are newest first; page 2 holds a job past a 14-day cutoff, so each
+// band fetches pages 1-2 and skips 3-4. Each band pages on its own.
+func TestFetchRRStopsAtAgeCutoff(t *testing.T) {
+	old := now
+	now = func() time.Time { return time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { now = old })
+	dates := map[int][]string{1: {"2026-12-01", "2026-11-25"}, 2: {"2026-11-20", "2026-11-10"},
+		3: {"2026-11-01"}, 4: {"2026-10-01"}}
+	requests := map[string][]int{} // band -> pages fetched
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Filters map[string]any `json:"filters"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		page := int(body.Filters["page"].(float64))
+		band := body.Filters["companySizeFilters"].([]any)[0].(string)
+		requests[band] = append(requests[band], page)
+		var jobs []map[string]any
+		for i, d := range dates[page] {
+			jobs = append(jobs, map[string]any{"id": band + d + string(rune('a'+i)), "roleTitle": "Engineer",
+				"url": "https://x/" + band + d, "created_at": d + "T10:00:00Z"})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"jobOpenings": jobs,
+			"pagination": map[string]any{"page": page, "hasNextPage": page < 4}})
+	}))
+	defer srv.Close()
+	t.Setenv("RR_BASE_URL", srv.URL)
+	t.Setenv("RR_API_KEY", "test-key")
+	out := filepath.Join(t.TempDir(), "rr.json")
+	if err := Run([]string{"-sizes", "51,200;201,500", "-out", out}, Default(), 14); err != nil {
+		t.Fatal(err)
+	}
+	for _, band := range []string{"51,200", "201,500"} {
+		if got := requests[band]; len(got) != 2 {
+			t.Errorf("band %s fetched pages %v, want [1 2]", band, got)
+		}
+	}
+	var jobs []boards.Job
+	b, _ := os.ReadFile(out)
+	json.Unmarshal(b, &jobs)
+	if len(jobs) != 8 || jobs[0].Posted != "2026-12-01" {
+		t.Errorf("got %d jobs, first %+v", len(jobs), jobs[0])
+	}
+	// -max-age-days 0 overrides the config and fetches every page.
+	requests = map[string][]int{}
+	if err := Run([]string{"-sizes", "201,500", "-max-age-days", "0", "-out", out}, Default(), 14); err != nil {
+		t.Fatal(err)
+	}
+	if got := requests["201,500"]; len(got) != 4 {
+		t.Errorf("no limit: fetched pages %v, want 1-4", got)
 	}
 }

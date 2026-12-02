@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 // TestMain points every test at an empty config, so no test reads the
@@ -68,5 +70,51 @@ func TestCompanyKey(t *testing.T) {
 	}
 	if k := companyKey("Technologies"); k != "technologies" {
 		t.Errorf("single-word name stripped: %q", k)
+	}
+}
+
+func TestPostedAge(t *testing.T) {
+	old := now
+	now = func() time.Time { return time.Date(2026, 12, 2, 23, 30, 0, 0, time.Local) }
+	t.Cleanup(func() { now = old })
+	cases := []struct {
+		posted   string
+		max      int
+		drop     bool
+		wantFlag string
+	}{
+		{"2026-11-18", 14, false, ""},           // exactly 14 days: kept
+		{"2026-11-17", 14, true, ""},            // 15 days: dropped
+		{"2026-12-01T09:00:00Z", 14, false, ""}, // RFC 3339
+		{"2026-01-01", 0, false, ""},            // no limit
+		{"", 14, false, "posted date unknown"},  // kept, flagged
+		{"3 days ago", 14, false, "posted date unreadable: 3 days ago"},
+		{"", 0, false, ""}, // no limit, no flag
+	}
+	for _, tc := range cases {
+		drop, flag := postedAge(Job{Posted: tc.posted}, tc.max)
+		if (drop != "") != tc.drop || flag != tc.wantFlag {
+			t.Errorf("postedAge(%q, %d) = drop %q, flag %q", tc.posted, tc.max, drop, flag)
+		}
+	}
+}
+
+func TestRankJobsDropsOldPostings(t *testing.T) {
+	old := now
+	now = func() time.Time { return time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { now = old })
+	c := defaultConfig()
+	c.MaxAgeDays = 14
+	jobs := []Job{
+		{Title: "New", Company: "A", Posted: "2026-11-25"},
+		{Title: "Old", Company: "B", Posted: "2026-10-01"},
+		{Title: "Undated", Company: "C"},
+	}
+	ranked, dropped := rankJobs(jobs, c)
+	if len(ranked) != 2 || len(dropped) != 1 || dropped[0].J.Title != "Old" {
+		t.Fatalf("ranked %d, dropped %+v", len(ranked), dropped)
+	}
+	if !strings.HasPrefix(dropped[0].Why, "too old: posted 2026-10-01, 62 days ago") {
+		t.Errorf("drop reason %q", dropped[0].Why)
 	}
 }

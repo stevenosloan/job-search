@@ -20,6 +20,9 @@ type Job struct {
 	URL         string          `json:"url"`
 	Source      string          `json:"source"`
 	Description string          `json:"description"`
+	// Posted is the date the posting went up, as YYYY-MM-DD (an RFC 3339
+	// timestamp also parses). Empty when the board doesn't show one.
+	Posted string `json:"posted,omitempty"`
 }
 
 // Info is what an adapter reports for `jobscan boards` and for picking the

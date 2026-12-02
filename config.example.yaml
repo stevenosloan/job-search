@@ -11,6 +11,10 @@ salary_floor: 150000      # base pay you need; unposted pay counts as unknown
 size_min: 50              # preferred company size range
 size_max: 1000
 
+# Drop postings older than this many days (0 = no limit). Postings with no
+# posted date are kept and flagged.
+max_age_days: 0
+
 # Postings matching any of these are dropped (industries, business models or
 # companies you won't work for).
 exclude_terms: []
