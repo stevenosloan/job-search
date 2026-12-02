@@ -134,5 +134,5 @@ func runFetchRR(args []string) error {
 	if !c.Boards.RemoteRocketship.Enabled {
 		fmt.Fprintln(os.Stderr, "note: remote_rocketship is disabled in the config")
 	}
-	return remoterocketship.Run(args, c.Boards.RemoteRocketship)
+	return remoterocketship.Run(args, c.Boards.RemoteRocketship, c.MaxAgeDays)
 }

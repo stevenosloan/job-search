@@ -12,6 +12,7 @@ Most of the work happens in a Claude Code skill, `/job-search`. It collects post
 2. **Score.** `jobscan score` removes duplicates, drops postings matching your exclusions, and scores each posting on:
    - seniority
    - pay against your floor
+   - posting age, when `max_age_days` is set (older postings are dropped)
    - company size
    - mission terms (the companies or industries you're interested in)
    - product vs. growth focus
@@ -84,6 +85,7 @@ If it finds none, it uses built-in defaults and prints a note. The defaults have
 |---|---|
 | `candidate` | Who the reviewer judges for: roles, strengths, areas that aren't a fit, location, and mission interests in priority order. |
 | `salary_floor`, `size_min`, `size_max` | Pay floor and preferred company size. |
+| `max_age_days` | Drop postings older than this many days, e.g. `14` for the last two weeks. `0` (the default) means no limit. Postings without a posted date are kept and flagged `posted date unknown`. `fetch-rr` also uses it to stop paging once results pass the limit, which saves API quota. |
 | `exclude_terms` | Postings matching any of these are dropped: industries, business models or companies you won't work for. |
 | `mission_terms`, `stack_terms`, `product_terms`, `growth_terms`, `senior_terms` | Keyword lists for scoring. These match the start of a word, so `soil` also matches "soils". Prefer full phrases over short fragments that turn up in unrelated text. |
 | `mission_weight`, `no_mission_penalty` | Points per mission term matched, and points taken off postings with no mission match. |
@@ -138,7 +140,7 @@ To add a board, add an entry under `browser:` with its URL and any notes on how 
 ./jobscan score -reviews reviews/reviews.json -batch reviews/batch.json
 ```
 
-`score` and `review-batch` read the postings files of the boards that are turned on when you don't pass any files. Flags on `climatebase-url` and `fetch-rr` override the config. Run any command with `-h` to see its flags.
+`score` and `review-batch` read the postings files of the boards that are turned on when you don't pass any files. Both take `-max-age-days n` to override `max_age_days` for one run (`-max-age-days 0` turns the limit off). Flags on `climatebase-url` and `fetch-rr` override the config. Run any command with `-h` to see its flags.
 
 ## Privacy
 

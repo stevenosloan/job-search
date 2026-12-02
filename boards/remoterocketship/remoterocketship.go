@@ -71,6 +71,54 @@ type rrJob struct {
 		Slug string `json:"slug"`
 	} `json:"company"`
 	SalaryRange json.RawMessage `json:"salaryRange"`
+	// The spec lists no date, but the site shows created_at; read it under
+	// any of these names when the API sends it.
+	CreatedAt  json.RawMessage `json:"created_at"`
+	CreatedAtC json.RawMessage `json:"createdAt"`
+	DateAdded  json.RawMessage `json:"dateAdded"`
+	DateAddedS json.RawMessage `json:"date_added"`
+	PostedAt   json.RawMessage `json:"postedAt"`
+	PostedAtS  json.RawMessage `json:"posted_at"`
+}
+
+// postedDate returns the posting's date as YYYY-MM-DD and the key it came
+// from, or "", "" when the job has no readable date.
+func (j rrJob) postedDate() (date, key string) {
+	for _, c := range []struct {
+		key string
+		raw json.RawMessage
+	}{{"created_at", j.CreatedAt}, {"createdAt", j.CreatedAtC}, {"dateAdded", j.DateAdded},
+		{"date_added", j.DateAddedS}, {"postedAt", j.PostedAt}, {"posted_at", j.PostedAtS}} {
+		if t, ok := parseDate(c.raw); ok {
+			return t.UTC().Format("2006-01-02"), c.key
+		}
+	}
+	return "", ""
+}
+
+// parseDate reads an ISO date or timestamp string, or a Unix time in seconds
+// or milliseconds.
+func parseDate(raw json.RawMessage) (time.Time, bool) {
+	var v any
+	if len(raw) == 0 || json.Unmarshal(raw, &v) != nil || v == nil {
+		return time.Time{}, false
+	}
+	switch x := v.(type) {
+	case string:
+		for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.999999999", "2006-01-02 15:04:05.999999999-07", "2006-01-02 15:04:05", "2006-01-02"} {
+			if t, err := time.Parse(layout, strings.TrimSpace(x)); err == nil {
+				return t, true
+			}
+		}
+	case float64:
+		if x > 1e12 { // milliseconds
+			return time.UnixMilli(int64(x)), true
+		}
+		if x > 1e9 {
+			return time.Unix(int64(x), 0), true
+		}
+	}
+	return time.Time{}, false
 }
 
 // flexID accepts a JSON number or string; the live API sends numeric ids
@@ -302,6 +350,7 @@ func toJob(j rrJob, sizeLabel string) boards.Job {
 	lo, hi := salaryFromRaw(j.SalaryRange)
 	job := boards.Job{Title: j.RoleTitle, URL: j.URL, Source: "remoterocketship", Size: sizeLabel,
 		Description: desc, Remote: true}
+	job.Posted, _ = j.postedDate()
 	if j.Company != nil {
 		job.Company = j.Company.Name
 	}
@@ -322,8 +371,14 @@ func bandLabel(b string) string {
 	return strings.ReplaceAll(b, ",", "-")
 }
 
+// now is the clock for the age cutoff; tests replace it.
+var now = time.Now
+
 // Run is `jobscan fetch-rr`: flags default to rb and override it.
-func Run(args []string, rb Config) error {
+// maxAgeDays is the config's max_age_days (0 = no limit): results come newest
+// first, so a size band stops paging after the first page that holds a job
+// posted before the cutoff.
+func Run(args []string, rb Config, maxAgeDays int) error {
 	j := func(l []string) string { return strings.Join(l, ",") }
 	fs := flag.NewFlagSet("fetch-rr", flag.ExitOnError)
 	fs.String("config", "", "config file (defaults below come from boards.remote_rocketship)")
@@ -340,6 +395,7 @@ func Run(args []string, rb Config) error {
 	maxJobs := fs.Int("max-jobs", rb.MaxJobs, "stop after this many jobs total (daily quota is 3,000)")
 	out := fs.String("out", rb.Out, "output JSON in jobscan postings format")
 	sandbox := fs.Bool("sandbox", false, "POST to the keyless sandbox and print the raw response, to inspect field shapes")
+	maxAge := fs.Int("max-age-days", maxAgeDays, "stop paging a size band after a page with a job older than this many days (0 = no limit); default max_age_days from the config")
 	envFile := fs.String("env-file", ".env", "dotenv file to read RR_API_KEY from when it is not in the environment (\"\" to disable)")
 	fs.Parse(args)
 
@@ -388,12 +444,19 @@ func Run(args []string, rb Config) error {
 		return fmt.Errorf("set RR_API_KEY in the environment or in %s (from your Remote Rocketship account page)", *envFile)
 	}
 
+	cutoff := "" // YYYY-MM-DD; a job posted before it is past the limit
+	if *maxAge > 0 {
+		cutoff = now().AddDate(0, 0, -*maxAge).Format("2006-01-02")
+	}
+	stoppedEarly := 0
+
 	var all []boards.Job
 	seen := map[string]bool{}
 	requests, jobsReturned := 0, 0
 	remaining := -1                    // X-JobLimit-Remaining, when the server reports it
 	shapes := map[string]int{}         // salaryRange structure -> count
 	shapeSample := map[string]string{} // one raw example per structure (printed, never stored)
+	dateKeys := map[string]int{}       // which date field the API sent -> count
 
 	for _, band := range strings.Split(*bands, ";") {
 		band = strings.TrimSpace(band)
@@ -445,7 +508,11 @@ func Run(args []string, rb Config) error {
 				return fmt.Errorf("decode response: %w", err)
 			}
 			jobsReturned += len(r.JobOpenings)
+			pastCutoff := false
 			for _, j := range r.JobOpenings {
+				if d, _ := j.postedDate(); cutoff != "" && d != "" && d < cutoff {
+					pastCutoff = true
+				}
 				id := j.ID.String()
 				if seen[id] {
 					continue
@@ -455,9 +522,18 @@ func Run(args []string, rb Config) error {
 				if shapes[sh]++; shapes[sh] == 1 && sh != "null" {
 					shapeSample[sh] = string(j.SalaryRange)
 				}
+				_, key := j.postedDate()
+				if key == "" {
+					key = "(none)"
+				}
+				dateKeys[key]++
 				all = append(all, toJob(j, bandLabel(band)))
 			}
 			if !r.Pagination.HasNextPage {
+				break
+			}
+			if pastCutoff {
+				stoppedEarly++
 				break
 			}
 		}
@@ -472,6 +548,16 @@ done:
 		fmt.Printf(", %d job-quota left today", remaining)
 	}
 	fmt.Println(")")
+	if stoppedEarly > 0 {
+		fmt.Printf("%d size band(s) stopped early at jobs posted before %s (max_age_days %d)\n", stoppedEarly, cutoff, *maxAge)
+	}
+	if len(dateKeys) > 0 {
+		fmt.Fprint(os.Stderr, "posted dates read from:")
+		for k, n := range dateKeys {
+			fmt.Fprintf(os.Stderr, " %s=%d", k, n)
+		}
+		fmt.Fprintln(os.Stderr)
+	}
 	if len(shapes) > 0 {
 		fmt.Fprintln(os.Stderr, "salaryRange shapes seen:")
 		for sh, n := range shapes {

@@ -28,6 +28,9 @@ type Config struct {
 	MissionWeight int `json:"mission_weight" yaml:"mission_weight"`
 	// NoMissionPenalty is subtracted when a posting matches no mission term.
 	NoMissionPenalty int `json:"no_mission_penalty" yaml:"no_mission_penalty"`
+	// MaxAgeDays drops postings posted more than this many days ago; 0 means
+	// no limit. Postings without a date are kept and flagged.
+	MaxAgeDays int `json:"max_age_days" yaml:"max_age_days"`
 	// Candidate is the profile the posting-reviewer judges against.
 	Candidate Candidate `json:"candidate" yaml:"candidate"`
 	// Boards picks the job boards to search and their filters.

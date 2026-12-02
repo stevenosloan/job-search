@@ -3,15 +3,16 @@
 //	jobscan boards [-files]             (boards in the config and their postings files)
 //	jobscan climatebase-url [-sizes 101-250,251-500] [-sectors "A"] [-nonprofit] [-junior]
 //	jobscan fetch-rr [flags]            (needs RR_API_KEY; see boards/remoterocketship)
-//	jobscan review-batch [-top 30] [-out reviews/batch.json] [postings.json ...]
-//	jobscan score [-config f] [-out ranked] [-reviews r.json] [postings.json ...]
+//	jobscan review-batch [-top 30] [-max-age-days n] [-out reviews/batch.json] [postings.json ...]
+//	jobscan score [-config f] [-out ranked] [-max-age-days n] [-reviews r.json] [postings.json ...]
 //
 // Every command reads the per-user config (see configPath in config.go);
 // flag defaults for climatebase-url and fetch-rr come from its boards section.
 // Without postings files, score and review-batch use the enabled boards' files.
 //
 // postings.json: array of {title, company, location, remote, salary_min,
-// salary_max, size, url, source, description}; any field may be missing.
+// salary_max, size, url, source, description, posted}; any field may be
+// missing. posted is YYYY-MM-DD.
 // Writes <out>.md and <out>.csv.
 package main
 
@@ -25,6 +26,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"jobscan/boards"
 )
@@ -107,6 +109,46 @@ type Result struct {
 	Review     *Review // set when a posting-reviewer review matched by URL
 }
 
+// now is the clock for posting age; tests replace it.
+var now = time.Now
+
+// parsePosted reads a posting date: YYYY-MM-DD or an RFC 3339 timestamp.
+func parsePosted(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	if t, err := time.Parse("2006-01-02", s); err == nil {
+		return t, true
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+// postedAge checks a posting against maxDays (0 = no limit). It returns a
+// drop reason when the posting is too old, or a flag when its date is
+// missing or unreadable (kept, like unposted pay). Age is in calendar days
+// from today, so a 14-day limit keeps a posting from exactly 14 days ago.
+func postedAge(j Job, maxDays int) (drop, flag string) {
+	if maxDays <= 0 {
+		return "", ""
+	}
+	if strings.TrimSpace(j.Posted) == "" {
+		return "", "posted date unknown"
+	}
+	t, ok := parsePosted(j.Posted)
+	if !ok {
+		return "", "posted date unreadable: " + j.Posted
+	}
+	y, m, d := now().Date()
+	today := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	y, m, d = t.Date()
+	age := int(today.Sub(time.Date(y, m, d, 0, 0, 0, 0, time.UTC)).Hours() / 24)
+	if age > maxDays {
+		return fmt.Sprintf("posted %s, %d days ago (limit %d)", t.Format("2006-01-02"), age, maxDays), ""
+	}
+	return "", ""
+}
+
 // score returns ok=false (with reason in why) when the job is excluded.
 func score(j Job, c Config) (r Result, ok bool, reason string) {
 	text := strings.ToLower(j.Title + " " + j.Company + " " + j.Description)
@@ -114,6 +156,13 @@ func score(j Job, c Config) (r Result, ok bool, reason string) {
 		return r, false, "excluded: " + strings.Join(bad, ", ")
 	}
 	var why, flags []string
+	drop, ageFlag := postedAge(j, c.MaxAgeDays)
+	if drop != "" {
+		return r, false, "too old: " + drop
+	}
+	if ageFlag != "" {
+		flags = append(flags, ageFlag)
+	}
 	pts := 0
 	title := strings.ToLower(j.Title)
 	for _, t := range c.SeniorTerms {
@@ -236,14 +285,18 @@ func runScore(args []string) error {
 	out := fs.String("out", "ranked", "output prefix")
 	reviewPaths := fs.String("reviews", "", "comma-separated posting-reviewer JSON files to merge")
 	batchPath := fs.String("batch", "", "review-batch file the reviews were made from; postings in it without a review are listed and written to <batch>-missing.json")
+	maxAge := fs.Int("max-age-days", -1, "drop postings older than this many days (0 = no limit); default max_age_days from the config")
 	fs.Parse(args)
 	c, _, err := resolveConfig(*cfgPath)
 	if err != nil {
 		return err
 	}
+	if *maxAge >= 0 {
+		c.MaxAgeDays = *maxAge
+	}
 	files, err := postingArgs(fs, c)
 	if err != nil {
-		return fmt.Errorf("%w\nusage: jobscan score [-config f] [-out prefix] [-reviews a.json,b.json [-batch reviews/batch.json]] [postings.json ...]", err)
+		return fmt.Errorf("%w\nusage: jobscan score [-config f] [-out prefix] [-max-age-days n] [-reviews a.json,b.json [-batch reviews/batch.json]] [postings.json ...]", err)
 	}
 	jobs, err := loadJobs(files)
 	if err != nil {
@@ -271,7 +324,7 @@ func runScore(args []string) error {
 	}
 	defer cf.Close()
 	w := csv.NewWriter(cf)
-	w.Write([]string{"fit", "score", "title", "company", "size", "salary", "location", "source", "url", "why", "flags", "mission_tier", "role_type", "review"})
+	w.Write([]string{"fit", "score", "title", "company", "size", "salary", "posted", "location", "source", "url", "why", "flags", "mission_tier", "role_type", "review"})
 	for _, r := range ranked {
 		j := r.Job
 		fit, tier, role, note := "", "", "", ""
@@ -280,7 +333,7 @@ func runScore(args []string) error {
 		}
 		w.Write([]string{fit, strconv.Itoa(r.Score), j.Title, j.Company, j.Size,
 			rawStr(j.SalaryMin) + "-" + rawStr(j.SalaryMax),
-			j.Location, j.Source, j.URL, r.Why, r.Flags, tier, role, note})
+			j.Posted, j.Location, j.Source, j.URL, r.Why, r.Flags, tier, role, note})
 	}
 	w.Flush()
 
