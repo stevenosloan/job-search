@@ -111,3 +111,15 @@ func TestCheckBatchCoverage(t *testing.T) {
 		t.Errorf("stale missing file kept: %v", err)
 	}
 }
+
+func TestReviewNotes(t *testing.T) {
+	r := Review{CompanyNote: "Solar developer.", RoleNote: "Backend on forecasting.", Gaps: []string{"no Rust"}}
+	co, role := r.notes()
+	if co != "Solar developer." || role != "Backend on forecasting. Gaps: no Rust" {
+		t.Errorf("notes() = %q, %q", co, role)
+	}
+	old := Review{Why: "Combined sentence."}
+	if co, role := old.notes(); co != "" || role != "Combined sentence." {
+		t.Errorf("old review notes() = %q, %q", co, role)
+	}
+}
