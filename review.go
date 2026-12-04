@@ -26,15 +26,23 @@ type Review struct {
 	LocationOK   *bool    `json:"location_ok"`
 	PayOK        *bool    `json:"pay_ok"`
 	Gaps         []string `json:"gaps"`
-	Why          string   `json:"why"`
+	CompanyNote  string   `json:"company_note"`
+	RoleNote     string   `json:"role_note"`
+	Why          string   `json:"why"` // older reviews: one combined sentence
 }
 
-func (r *Review) note() string {
-	s := r.Why
-	if len(r.Gaps) > 0 {
-		s += " Gaps: " + strings.Join(r.Gaps, "; ")
+// notes returns the review's company and position text. Gaps go with the
+// position. Reviews written before company_note/role_note existed put
+// their combined why in the position column.
+func (r *Review) notes() (company, role string) {
+	company, role = r.CompanyNote, r.RoleNote
+	if company == "" && role == "" {
+		role = r.Why
 	}
-	return strings.TrimSpace(s)
+	if len(r.Gaps) > 0 {
+		role += " Gaps: " + strings.Join(r.Gaps, "; ")
+	}
+	return strings.TrimSpace(company), strings.TrimSpace(role)
 }
 
 // loadReviews reads one or more reviewer files. A later file overrides an

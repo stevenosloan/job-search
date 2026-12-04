@@ -103,10 +103,12 @@ func first(xs []string, n int) []string {
 }
 
 type Result struct {
-	Score      int
-	Job        Job
-	Why, Flags string
-	Review     *Review // set when a posting-reviewer review matched by URL
+	Score int
+	Job   Job
+	// WhyCompany is about the employer (mission, size); WhyRole is about
+	// the position itself (pay, stack).
+	WhyCompany, WhyRole, Flags string
+	Review                     *Review // set when a posting-reviewer review matched by URL
 }
 
 // now is the clock for posting age; tests replace it.
@@ -155,7 +157,7 @@ func score(j Job, c Config) (r Result, ok bool, reason string) {
 	if bad := hits(text, c.ExcludeTerms); len(bad) > 0 {
 		return r, false, "excluded: " + strings.Join(bad, ", ")
 	}
-	var why, flags []string
+	var whyCo, whyRole, flags []string
 	drop, ageFlag := postedAge(j, c.MaxAgeDays)
 	if drop != "" {
 		return r, false, "too old: " + drop
@@ -182,7 +184,7 @@ func score(j Job, c Config) (r Result, ok bool, reason string) {
 		flags = append(flags, "salary not posted")
 	case top >= c.SalaryFloor:
 		pts += 20
-		why = append(why, fmt.Sprintf("pay up to $%d", top))
+		whyRole = append(whyRole, fmt.Sprintf("pay up to $%d", top))
 	default:
 		pts -= 15
 		flags = append(flags, fmt.Sprintf("pay tops out $%d (< floor)", top))
@@ -191,7 +193,7 @@ func score(j Job, c Config) (r Result, ok bool, reason string) {
 		flags = append(flags, "size unknown")
 	} else if sLo <= c.SizeMax && sHi >= c.SizeMin {
 		pts += 15
-		why = append(why, "size "+j.Size)
+		whyCo = append(whyCo, "size "+j.Size)
 	} else {
 		pts -= 10
 		flags = append(flags, "size "+j.Size+" outside range")
@@ -199,7 +201,7 @@ func score(j Job, c Config) (r Result, ok bool, reason string) {
 	m := hits(text, c.MissionTerms)
 	pts += min(len(m), 4) * c.MissionWeight
 	if len(m) > 0 {
-		why = append(why, "mission: "+strings.Join(first(m, 4), ", "))
+		whyCo = append(whyCo, "mission: "+strings.Join(first(m, 4), ", "))
 	} else if c.NoMissionPenalty > 0 {
 		pts -= c.NoMissionPenalty
 		flags = append(flags, "no mission match")
@@ -212,9 +214,10 @@ func score(j Job, c Config) (r Result, ok bool, reason string) {
 	s := hits(text, c.StackTerms)
 	pts += min(len(s), 5) * 2
 	if len(s) > 0 {
-		why = append(why, "stack: "+strings.Join(first(s, 5), ", "))
+		whyRole = append(whyRole, "stack: "+strings.Join(first(s, 5), ", "))
 	}
-	return Result{Score: pts, Job: j, Why: strings.Join(why, "; "), Flags: strings.Join(flags, "; ")}, true, ""
+	return Result{Score: pts, Job: j, WhyCompany: strings.Join(whyCo, "; "), WhyRole: strings.Join(whyRole, "; "),
+		Flags: strings.Join(flags, "; ")}, true, ""
 }
 
 // companyKey normalizes a company name for dedupe, so "Afresh" and
@@ -324,31 +327,34 @@ func runScore(args []string) error {
 	}
 	defer cf.Close()
 	w := csv.NewWriter(cf)
-	w.Write([]string{"fit", "score", "title", "company", "size", "salary", "posted", "location", "source", "url", "why", "flags", "mission_tier", "role_type", "review"})
+	w.Write([]string{"fit", "score", "title", "company", "size", "salary", "posted", "location", "source", "url", "company_why", "role_why", "flags", "mission_tier", "role_type", "review_company", "review_role"})
 	for _, r := range ranked {
 		j := r.Job
-		fit, tier, role, note := "", "", "", ""
+		fit, tier, role, coNote, roleNote := "", "", "", "", ""
 		if rv := r.Review; rv != nil {
-			fit, tier, role, note = strconv.Itoa(rv.Fit), strconv.Itoa(rv.MissionTier), rv.RoleType, rv.note()
+			fit, tier, role = strconv.Itoa(rv.Fit), strconv.Itoa(rv.MissionTier), rv.RoleType
+			coNote, roleNote = rv.notes()
 		}
 		w.Write([]string{fit, strconv.Itoa(r.Score), j.Title, j.Company, j.Size,
 			rawStr(j.SalaryMin) + "-" + rawStr(j.SalaryMax),
-			j.Posted, j.Location, j.Source, j.URL, r.Why, r.Flags, tier, role, note})
+			j.Posted, j.Location, j.Source, j.URL, r.WhyCompany, r.WhyRole, r.Flags, tier, role, coNote, roleNote})
 	}
 	w.Flush()
 
 	var sb strings.Builder
-	sb.WriteString("| # | Fit | Score | Role | Company | Why | Flags |\n|---|---|---|---|---|---|---|\n")
+	sb.WriteString("| # | Fit | Score | Role | Company | About the company | About the position | Flags |\n|---|---|---|---|---|---|---|---|\n")
 	for i, r := range ranked {
 		t := r.Job.Title
 		if r.Job.URL != "" {
 			t = fmt.Sprintf("[%s](%s)", t, r.Job.URL)
 		}
-		fit, why := "", r.Why
+		fit, whyCo, whyRole := "", r.WhyCompany, r.WhyRole
 		if rv := r.Review; rv != nil {
-			fit, why = strconv.Itoa(rv.Fit), rv.note()
+			fit = strconv.Itoa(rv.Fit)
+			whyCo, whyRole = rv.notes()
 		}
-		fmt.Fprintf(&sb, "| %d | %s | %d | %s | %s | %s | %s |\n", i+1, fit, r.Score, t, r.Job.Company, mdCell(why), mdCell(r.Flags))
+		fmt.Fprintf(&sb, "| %d | %s | %d | %s | %s | %s | %s | %s |\n", i+1, fit, r.Score, t, r.Job.Company,
+			mdCell(whyCo), mdCell(whyRole), mdCell(r.Flags))
 	}
 	if len(dropped) > 0 {
 		sb.WriteString("\nExcluded:\n")
