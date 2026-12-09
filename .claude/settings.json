@@ -1,10 +1,15 @@
 {
   "permissions": {
+    "allow": [
+      "Bash(./jobscan fetch-rr:*)"
+    ],
     "deny": [
       "Read(./.env)",
       "Edit(./.env)",
       "Bash(cat .env)",
-      "Bash(cat ./.env)"
+      "Bash(cat ./.env)",
+      "Bash(./jobscan fetch-rr * -env-file*)",
+      "Bash(./jobscan fetch-rr -env-file*)"
     ]
   }
 }
